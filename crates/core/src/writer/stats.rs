@@ -249,7 +249,7 @@ fn stats_from_metadata(
                     None if g.num_rows() > 0 => Some(AggregatedStats {
                         min: None,
                         max: None,
-                        null_count: 0,
+                        null_count: None,
                         has_nan: false,
                         bounds_unknown: true,
                     }),
@@ -615,7 +615,7 @@ fn compare_scaled(a: i128, a_exponent: i32, b: i128, b_exponent: i32) -> Orderin
 struct AggregatedStats {
     pub min: Option<StatsScalar>,
     pub max: Option<StatsScalar>,
-    pub null_count: u64,
+    pub null_count: Option<u64>,
     pub has_nan: bool,
     pub bounds_unknown: bool,
 }
@@ -623,7 +623,7 @@ struct AggregatedStats {
 impl From<(&Statistics, Option<&LogicalType>)> for AggregatedStats {
     fn from(value: (&Statistics, Option<&LogicalType>)) -> Self {
         let (stats, logical_type) = value;
-        let null_count = stats.null_count_opt().unwrap_or_default();
+        let null_count = stats.null_count_opt();
         // Per the Parquet specification, float/double min/max statistics exclude
         // NaN. Readers such as Spark order `NaN > +Inf`, so copying finite
         // footer bounds into Delta `Add.stats` causes NaN rows to be skipped or
@@ -702,7 +702,7 @@ impl AddAssign for AggregatedStats {
             };
         }
 
-        self.null_count += rhs.null_count;
+        self.null_count = self.null_count.zip(rhs.null_count).map(|(l, r)| l + r);
     }
 }
 
@@ -727,7 +727,9 @@ fn apply_min_max_for_column(
         insert_value_stat(max_values, column_path_parts, max);
     }
 
-    insert_count_stat(null_counts, column_path_parts, statistics.null_count as i64);
+    if let Some(null_count) = statistics.null_count {
+        insert_count_stat(null_counts, column_path_parts, null_count as i64);
+    }
 }
 
 fn insert_value_stat(
@@ -2229,7 +2231,7 @@ mod tests {
         with_unknown += AggregatedStats {
             min: None,
             max: None,
-            null_count: 0,
+            null_count: None,
             has_nan: false,
             bounds_unknown: true,
         };
@@ -2243,14 +2245,14 @@ mod tests {
         with_all_null += AggregatedStats {
             min: None,
             max: None,
-            null_count: 5,
+            null_count: Some(5),
             has_nan: false,
             bounds_unknown: false,
         };
         assert!(!with_all_null.bounds_unknown);
         assert!(with_all_null.min.is_some());
         assert!(with_all_null.max.is_some());
-        assert_eq!(with_all_null.null_count, 5);
+        assert_eq!(with_all_null.null_count, Some(5));
     }
 
     #[test]
@@ -2316,6 +2318,20 @@ mod tests {
         .unwrap();
         assert!(!stats_none.min_values.contains_key("s"));
         assert!(!stats_none.max_values.contains_key("s"));
+        assert!(!stats_none.null_count.contains_key("s"));
+
+        // Missing statistics on the only row group leaves the null count unknown.
+        let rgs_only_none = vec![make_rg(2, None)];
+        let stats_only_none = stats_from_metadata(
+            &no_partitions,
+            schema_descr.clone(),
+            &rgs_only_none,
+            2,
+            DataSkippingNumIndexedCols::AllColumns,
+            &no_cols,
+        )
+        .unwrap();
+        assert!(!stats_only_none.null_count.contains_key("s"));
 
         // Present statistics with missing min/max and non-null values omits bounds.
         let rgs_unbounded = vec![

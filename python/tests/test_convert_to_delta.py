@@ -76,6 +76,29 @@ def test_convert_without_stats(tmp_path: pathlib.Path, sample_data_pyarrow: "pa.
 
 
 @pytest.mark.pyarrow
+def test_convert_int96_timestamps_keeps_null_rows(tmp_path: pathlib.Path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    data = pa.table(
+        {
+            "id": pa.array([1, 2, 3, 4], pa.int64()),
+            "ts": pa.array([1, None, 3, None], pa.timestamp("us")),
+        }
+    )
+    # PyArrow writes INT96 timestamps without column statistics
+    pq.write_table(
+        data, tmp_path / "part-0.parquet", use_deprecated_int96_timestamps=True
+    )
+
+    convert_to_deltalake(tmp_path)
+
+    dt = DeltaTable(tmp_path)
+    assert dt.delete("ts IS NULL")["num_deleted_rows"] == 2
+    assert sorted(dt.to_pyarrow_table(engine="datafusion")["id"].to_pylist()) == [1, 3]
+
+
+@pytest.mark.pyarrow
 def test_convert_delta_write_modes(
     tmp_path: pathlib.Path, sample_data_pyarrow: "pa.Table"
 ):
